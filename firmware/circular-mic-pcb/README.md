@@ -1,9 +1,53 @@
-# final: 8-mic board firmware
+# circular-mic-pcb: 8-mic board firmware
 
-Start as a copy of `nucleo-proto/`. Everything after capture (`stream.c`, `doa.c`, USB CDC) is reused; only the clock,
-the SAI setup and `mic_capture.c` change.
+CubeIDE project for the custom board (STM32H753ZI, 8 × T5838 → ADAU7118 → SAI1 TDM-8, 16-LED ring on a TLC59116F).
+The CubeMX config was verified with the bring-up test (now in `../archive/board-test/`).
 
-## CubeMX (.ioc) changes from nucleo-proto
+## App code (`App/`)
+
+| File | Job |
+|---|---|
+| `array_config.h` | 8 mics, 55 mm, `BOARD_FLIPPED`, capture gain, DOA constants |
+| `app_main.c` | Called from `main.c`: caches on, starts LEDs, DOA and capture; main loop |
+| `mic_capture.c` | SAI DMA halves (1 ms) → slot-to-mic remap → DC blocker → gain → int16 block |
+| `stream.c` | "MIC8" packets (776 B per ms) over USB CDC, read by `python/tools/stream_rx.py` |
+| `doa.c` | GCC-PHAT + SRP-PHAT, copied unchanged from `nucleo-proto` (only `array_config.h` differs) |
+| `led_ring.c` | Talker direction as a soft cos² hill on the ring; tunables at the top of the file |
+
+`Core/Src/tlc59116.c` is the LED chip driver. CMSIS-DSP (`Drivers/CMSIS/DSP`) is linked as in `nucleo-proto`.
+
+## CubeMX: the one change before building
+
+The .ioc enables the USB peripheral but not the USB device stack, so `usbd_cdc_if.h` doesn't exist yet.
+
+1. *Middleware and Software Packs → USB_DEVICE*: **Class For FS IP = Communication Device Class (Virtual Port Com)**.
+2. Same panel, *Parameter Settings*: **USBD_SELF_POWERED = Disabled** (the board is powered from USB).
+3. *Project Manager → Linker Settings*: **Minimum Stack Size = 0x2000** (same as `nucleo-proto`).
+4. Generate code. `MX_USB_OTG_FS_PCD_Init()` becomes `MX_USB_DEVICE_Init()`; `app_init()` / `app_loop()` stay
+   in their USER CODE blocks. Check that *Paths and Symbols* still lists `App/Inc`, `Drivers/CMSIS/DSP/Include`,
+   `ARM_MATH_CM7`, the `App` source folder and the `arm_cortexM7lfdp_math` library.
+
+Nothing else changes: the clocks (400 MHz core, PLL2 → SAI 49.152 MHz, PLL3 → USB 48 MHz) stay as verified.
+
+## First run: what to check
+
+Live Expressions: `g_cb_count` (+1000/s), `g_sai_err_count` (0), `g_stream_drops` (0), `g_clip_count` (0 in normal
+speech), `g_doa_updates` (~10/s), `g_doa_overruns` (0), `g_led_i2c_errors` (0).
+
+```bash
+python python/tools/stream_rx.py check -s 10      # framing, gaps and per-mic levels
+python python/tools/stream_rx.py tap               # tap mic m: must print channel m
+python python/tools/stream_rx.py record -s 10 -o board_first   # WAVs in python/captures/
+```
+
+If the tap test shows the channels mirrored around the ring, set `BOARD_FLIPPED 1`. LED test knobs
+(no talking needed): `g_led_test_az` = an angle shows a fixed hill, `g_led_spin_dps` = 20 sweeps it round.
+
+## Reference: the original port plan (already applied)
+
+Written before the board existed. The .ioc as built differs in the clocks: 400 MHz core, SAI1 from PLL2,
+USB from PLL3 (no HSI48/CRS). Trust the .ioc over this table.
+
 
 | Setting | nucleo-proto | final board |
 |---|---|---|
@@ -53,48 +97,3 @@ after FSYNC, SDATA changes on BCLK falling edge. The STM32 is the clock master.
 | DMA | circular, word (32-bit) memory and peripheral size, buffer in AXI SRAM |
 
 Do not raise BCLK above 12.288 MHz: the level shifter round trip leaves about 8 ns of margin.
-
-## mic_capture.c
-
-One 1 ms block = 48 frames × 8 slots = 384 `int32_t` words. Replace the PDM2PCM loop with a remap + gain to the same
-`int16` interleaved block that `stream_push` and `doa_push` already take:
-
-```c
-#define CAPTURE_GAIN_BITS 2U   // +12 dB before cutting to 16 bits; tune so speech isn't buried in 16-bit noise
-
-// TDM slot of each DOA mic index (mic m at 45*m deg CCW from +x, component side up).
-// Slot k = ADAU7118 channel k; the SELECT = 1V8 mic of each data line comes first, as on the rig.
-// m:    0    1    2    3    4    5    6    7
-// MK:   MK3  MK2  MK1  MK8  MK7  MK6  MK5  MK4
-static const uint8_t slot_of_mic[NUM_MICS] = {3, 0, 1, 6, 7, 4, 5, 2};
-
-for (uint32_t n = 0; n < BLOCK_SAMPLES; n++) {
-    for (uint32_t m = 0; m < NUM_MICS; m++) {
-        int32_t x = (int32_t)tdm[n * 8U + slot_of_mic[m]] >> (16U - CAPTURE_GAIN_BITS);
-        pcm_block[n * NUM_MICS + m] = (int16_t)__SSAT(x, 16);
-    }
-}
-```
-
-**The board is mounted upside down** (sound holes face up, like an Echo). Seen from above, the layout is mirrored, so
-counter-clockwise order flips. If it's flipped left-to-right (MK1 stays at the top), use this table instead, with
-mic m at 45·m degrees counter-clockwise from +x as seen from above:
-
-```c
-// m:    0    1    2    3    4    5    6    7
-// MK:   MK7  MK8  MK1  MK2  MK3  MK4  MK5  MK6
-static const uint8_t slot_of_mic[NUM_MICS] = {7, 6, 1, 0, 3, 2, 5, 4};
-```
-
-Seen from above, LED OUTk is then at 258.75° − 22.5°·k (the ring runs clockwise). Mark the "front" on the enclosure.
-
-Confirm `slot_of_mic` with a tap test (tap each mic, check which channel spikes). The first 64 frames after the
-clocks start are silent (ADAU7118 start-up), so ignore the first few blocks.
-
-## Other constants
-
-| File | Change |
-|---|---|
-| `array_config.h` | NUM_MICS 8, MIC_RADIUS_M 0.055f, DOA_MAX_SHIFT 17 (max delay 15.4 samples + 1); remove PDM_* |
-| `stream.c` | MAGIC "MIC8"; packet = 8 + 48 × 8 × 2 = 776 bytes per ms (fits USB full speed). If `g_stream_drops` rises, send 2–4 blocks per `CDC_Transmit_FS` |
-| `python/tools/stream_rx.py` | NUM_MICS = 8, MAGIC = b"MIC8" |

@@ -1,8 +1,11 @@
-"""Receive the rig's USB audio stream (STM32 Virtual ComPort).
+"""Receive the USB audio stream (STM32 Virtual ComPort) from the 4-mic rig or the 8-mic board.
+
+The packet type is detected from its first 4 bytes: "MICB" = rig (4 mics + beam), "MIC8" = board (8 mics).
 
     python python/tools/stream_rx.py rate              # byte rate for 5 s
     python python/tools/stream_rx.py check -s 10       # packet framing and seq gaps for 10 s
     python python/tools/stream_rx.py record -s 10 -o snap_0deg   # save .npy + .wav to python/captures/
+    python python/tools/stream_rx.py tap               # live: tap a mic, it prints which channel spiked
 """
 import argparse
 import struct
@@ -17,13 +20,20 @@ import serial
 from serial.tools import list_ports
 
 # Must match the firmware (array_config.h, stream.c)
-NUM_MICS = 4
-NUM_CH = NUM_MICS + 1                                           # 4 mics + beam
 BLOCK_SAMPLES = 48
 FS = 48000
-MAGIC = b"MICB"
 HEADER = struct.Struct("<4sI")                                  # magic, seq
-PACKET_BYTES = HEADER.size + BLOCK_SAMPLES * NUM_CH * 2         # 488
+FORMATS = {                                                     # magic -> (mics, has beam channel)
+    b"MICB": (4, True),                                         # rig: 4 mics + beam, 488 bytes
+    b"MIC8": (8, False),                                        # board: 8 mics, 776 bytes
+}
+
+# Set by detect_format() once the first packet is seen
+MAGIC = b"MIC8"
+NUM_MICS = 8
+HAS_BEAM = False
+NUM_CH = 8
+PACKET_BYTES = HEADER.size + BLOCK_SAMPLES * NUM_CH * 2
 
 WARMUP_PACKETS = 50     # skip blocks that sat in the board's ring while the port was closed
 NO_DATA_TIMEOUT = 2.0   # seconds without any bytes before giving up
@@ -34,7 +44,7 @@ def find_port():
     for p in list_ports.comports():
         if p.vid == 0x0483 and p.pid == 0x5740:
             return p.device
-    sys.exit("STM32 Virtual ComPort not found. Is the CN13 (user USB) cable plugged in?")
+    sys.exit("STM32 Virtual ComPort not found. Is the USB cable plugged in (rig: CN13 user USB; board: USB-C)?")
 
 
 def open_port(port):
@@ -52,8 +62,27 @@ def read_some(ser, last_data):
     return data, last_data
 
 
+def detect_format(ser):
+    """Read until a known MAGIC shows up and set the packet layout to match."""
+    global MAGIC, NUM_MICS, HAS_BEAM, NUM_CH, PACKET_BYTES
+    buf = bytearray()
+    last_data = time.monotonic()
+    while True:
+        data, last_data = read_some(ser, last_data)
+        buf += data
+        hits = [(buf.find(m), m) for m in FORMATS if buf.find(m) >= 0]
+        if hits:
+            MAGIC = min(hits)[1]
+            NUM_MICS, HAS_BEAM = FORMATS[MAGIC]
+            NUM_CH = NUM_MICS + int(HAS_BEAM)
+            PACKET_BYTES = HEADER.size + BLOCK_SAMPLES * NUM_CH * 2
+            print(f"stream: {MAGIC.decode()} = {NUM_MICS} mics{' + beam' if HAS_BEAM else ''}, {PACKET_BYTES} bytes/packet")
+            return
+        del buf[:-3]
+
+
 def packets(ser, stats):
-    """Yield (seq, pcm[48, 5]: mic 0..3, beam) per packet. Resyncs on MAGIC if the byte stream gets out of step."""
+    """Yield (seq, pcm[48, NUM_CH]: mic 0..N-1, then beam if any) per packet. Resyncs on MAGIC if out of step."""
     buf = bytearray()
     last_data = time.monotonic()
     while True:
@@ -73,9 +102,12 @@ def packets(ser, stats):
             pkt = bytes(buf[i:i + PACKET_BYTES])
             del buf[:i + PACKET_BYTES]
             _, seq = HEADER.unpack_from(pkt)
-            mics = np.frombuffer(pkt, dtype="<i2", count=BLOCK_SAMPLES * NUM_MICS, offset=HEADER.size)
-            beam = np.frombuffer(pkt, dtype="<i2", offset=HEADER.size + BLOCK_SAMPLES * NUM_MICS * 2)
-            yield seq, np.column_stack([mics.reshape(BLOCK_SAMPLES, NUM_MICS), beam])
+            pcm = np.frombuffer(pkt, dtype="<i2", offset=HEADER.size)   # mics interleaved, then beam if any
+            mics = pcm[:BLOCK_SAMPLES * NUM_MICS].reshape(BLOCK_SAMPLES, NUM_MICS)
+            if HAS_BEAM:
+                yield seq, np.column_stack([mics, pcm[BLOCK_SAMPLES * NUM_MICS:]])
+            else:
+                yield seq, mics.copy()
 
 
 def receive(ser, seconds):
@@ -153,23 +185,50 @@ def cmd_record(ser, seconds, name):
     write_wav(CAPTURES / f"{name}_{NUM_MICS}ch.wav", audio[:, :NUM_MICS])
     for m in range(NUM_MICS):
         write_wav(CAPTURES / f"{name}_mic{m}.wav", audio[:, m])
-    write_wav(CAPTURES / f"{name}_beam.wav", audio[:, NUM_MICS])
+    if HAS_BEAM:
+        write_wav(CAPTURES / f"{name}_beam.wav", audio[:, NUM_MICS])
     print(f"saved {CAPTURES / name}.npy and .wav files")
+
+
+def cmd_tap(ser, seconds):
+    """Every 0.25 s: if one mic is much louder than the rest (a tap or scratch on it), print which channel."""
+    stats = {"skipped_bytes": 0, "gaps": 0, "missing": 0}
+    window = []
+    print(f"tap each mic in turn (Ctrl-C to stop, or after {seconds:.0f} s). Channel m must be mic m on the ring.")
+    t_end = time.monotonic() + seconds
+    for k, (_, pcm) in enumerate(packets(ser, stats)):
+        if k < WARMUP_PACKETS:
+            continue
+        window.append(pcm[:, :NUM_MICS])
+        if len(window) < 250:
+            continue
+        peaks = np.abs(np.concatenate(window).astype(float)).max(axis=0)
+        window = []
+        order = np.argsort(peaks)[::-1]
+        loudest, second = peaks[order[0]], max(peaks[order[1]], 1.0)
+        if loudest > 2000 and loudest / second > 2.0:
+            bar = " ".join(f"{int(p):6d}" for p in peaks)
+            print(f"  channel {order[0]}  ({loudest / second:4.1f}x the next)   peaks: {bar}")
+        if time.monotonic() > t_end:
+            break
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("test", choices=["rate", "check", "record"])
+    p.add_argument("test", choices=["rate", "check", "record", "tap"])
     p.add_argument("-s", "--seconds", type=float, default=5.0)
     p.add_argument("-o", "--out", help="file name for record (default: stream_<time>)")
     p.add_argument("-p", "--port", help="serial port (default: find the STM32 automatically)")
     args = p.parse_args()
 
     with open_port(args.port or find_port()) as ser:
+        detect_format(ser)
         if args.test == "rate":
             cmd_rate(ser, args.seconds)
         elif args.test == "check":
             cmd_check(ser, args.seconds)
+        elif args.test == "tap":
+            cmd_tap(ser, max(args.seconds, 60.0))
         else:
             cmd_record(ser, args.seconds, args.out)
 

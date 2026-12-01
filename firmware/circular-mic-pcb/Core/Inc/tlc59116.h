@@ -13,6 +13,9 @@ HAL_StatusTypeDef tlc59116_init(I2C_HandleTypeDef *hi2c);
 // Brightness of LED k (0..15): 0 = off, 255 = fully on.
 HAL_StatusTypeDef tlc59116_set(I2C_HandleTypeDef *hi2c, uint8_t k, uint8_t brightness);
 
+// All 16 brightnesses in one I2C transfer: brightness[k] goes to LED k.
+HAL_StatusTypeDef tlc59116_set_many(I2C_HandleTypeDef *hi2c, const uint8_t brightness[TLC59116_NUM_LEDS]);
+
 // Same brightness on all 16 LEDs.
 HAL_StatusTypeDef tlc59116_set_all(I2C_HandleTypeDef *hi2c, uint8_t brightness);
 

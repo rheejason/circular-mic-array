@@ -7,6 +7,7 @@
 #define REG_PWM0        0x02U   // PWM0..PWM15 = 0x02..0x11, one brightness byte per output
 #define REG_LEDOUT0     0x14U   // LEDOUT0..3 = 0x14..0x17, 2 bits per output
 #define LEDOUT_ALL_PWM  0xAAU   // 0b10 for each of the 4 outputs: follow the PWMx register
+#define AI_PWM_ONLY     0xA0U   // control register bits AI2:0 = 101: auto-increment through PWM0..PWM15 only
 
 #define TLC_TIMEOUT_MS  10U
 
@@ -36,6 +37,13 @@ HAL_StatusTypeDef tlc59116_set(I2C_HandleTypeDef *hi2c, uint8_t k, uint8_t brigh
         return HAL_ERROR;
     }
     return write_reg(hi2c, REG_PWM0 + k, brightness);
+}
+
+HAL_StatusTypeDef tlc59116_set_many(I2C_HandleTypeDef *hi2c, const uint8_t brightness[TLC59116_NUM_LEDS])
+{
+    // One I2C transfer: register address PWM0 with auto-increment, then 16 brightness bytes (~0.4 ms at 400 kHz)
+    return HAL_I2C_Mem_Write(hi2c, TLC_ADDR, AI_PWM_ONLY | REG_PWM0, I2C_MEMADD_SIZE_8BIT,
+                             (uint8_t *)brightness, TLC59116_NUM_LEDS, TLC_TIMEOUT_MS);
 }
 
 HAL_StatusTypeDef tlc59116_set_all(I2C_HandleTypeDef *hi2c, uint8_t brightness)

@@ -21,7 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "board_test.h"
+#include "app_main.h"
 
 /* USER CODE END Includes */
 
@@ -111,7 +111,7 @@ int main(void)
   MX_USB_OTG_FS_PCD_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
-  board_test_init();
+  app_init();
 
   /* USER CODE END 2 */
 
@@ -122,7 +122,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    board_test_loop();
+    app_loop();
   }
   /* USER CODE END 3 */
 }
