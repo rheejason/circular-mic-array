@@ -35,6 +35,9 @@
 #include "stm32h7xx_hal.h"
 
 /* USER CODE BEGIN INCLUDE */
+// The board is powered from USB: ask the host for 500 mA (units of 2 mA) instead of the default 100 mA.
+// usbd_def.h only sets its 100 mA default if this isn't defined yet.
+#define USBD_MAX_POWER  0xFAU
 
 /* USER CODE END INCLUDE */
 
