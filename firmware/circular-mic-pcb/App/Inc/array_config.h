@@ -36,4 +36,33 @@
 #define DOA_WIN             (2U * DOA_MAX_SHIFT + 1U)           // 35 lags kept per pair (-17..+17)
 #define SRP_N_ANGLES        180U                                // angles SRP tries, one every 2 deg
 
+/* Speech chain: STFT -> blend MVDR beam -> Wiener post-filter -> ISTFT (beamformer.c).
+ * The values are the simulation's (study/sim/lib/sim_config.m), chosen in notes §5.7 on 2026-12-06. */
+#define BF_FFT              512U                                // STFT frame = FFT size (10.7 ms), sqrt-Hann
+#define BF_HOP              (BF_FFT / 2U)                       // a new frame every 256 samples (5.33 ms)
+#define BF_BINS             (BF_FFT / 2U + 1U)                  // 257 bins, k = 0 (DC) .. 256 (24 kHz)
+#define OUT_DELAY           (4U * BF_HOP)                       // processed audio lags the mics by 1024 samples (21.3 ms)
+
+#define MVDR_EPS            0.01f       // cfg.eps        diagonal loading epsilon
+#define MVDR_ALPHA          0.98f       // cfg.alpha      noise covariance memory (tau = 267 ms)
+#define MVDR_BETA           0.5f        // cfg.beta       blend weight on the diffuse model (1 = superdirective)
+#define MVDR_MIN_FRAMES     16U         // cfg.min_frames noise frames before leaving superdirective (2M)
+#define MVDR_SOLVE_EVERY    4U          // each bin's weights are re-solved every 4th frame (notes §5.6)
+
+#define WIENER_MU           0.5f        // cfg.mu         noise reduction vs talker distortion
+#define WIENER_GMIN_DB      (-15.0f)    // cfg.g_min_db   gain floor
+#define WIENER_DD_A         0.98f       // cfg.dd_a       decision-directed smoothing
+#define WIENER_ALPHA_N      0.95f       // cfg.alpha_n    noise PSD memory
+#define WIENER_INIT_FRAMES  20U         // noise PSD starts as the mean of the first 20 frames
+
+#define VAD_K_LO            4U          // cfg.vad_band   300-4000 Hz -> bins 4..42 (93.75 Hz per bin)
+#define VAD_K_HI            42U
+#define VAD_THR_DB          6.0f        // cfg.vad_thr_db speech if this far above the noise floor
+#define VAD_WIN_FRAMES      281U        // cfg.vad_win_s  floor = minimum over the last 1.5 s of frames
+#define VAD_HANG_FRAMES     19U         // cfg.vad_hang_ms hold 100 ms after the last detection
+
+/* USB stream (stream.c): raw mics first, then the beam and the output */
+#define STREAM_MICS         8U          // raw mics sent to the PC; set to 1 (mic 0 only) if the PC reports gaps
+#define STREAM_CH           (STREAM_MICS + 2U)
+
 #endif /* ARRAY_CONFIG_H */

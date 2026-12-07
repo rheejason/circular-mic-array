@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beamforming mic recorder</title>
+<!--
+  Live view, listening and recording for the 8-mic board over USB (Web Serial: Chrome or Edge).
+  Reads the packets of firmware stream.c: "BEAM", seq, look direction, flags, then per sample
+  the raw mics, the beam and the beam + Wiener output. See README.md in this folder.
+-->
+<style>
+  :root { --bg: #f5f6f8; --card: #fff; --ink: #1c2230; --mute: #687083; --line: #e2e5ea;
+          --accent: #2a62d9; --speech: #15803d; --warn: #b45309; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 20px; display: grid; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; flex: 1; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--mute); text-transform: uppercase; letter-spacing: .04em; }
+  button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.rec { background: #dc2626; border-color: #dc2626; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=text] { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; width: 260px; }
+  #status { color: var(--mute); }
+  #status.ok { color: var(--speech); }
+  .live { display: grid; grid-template-columns: 260px 1fr; gap: 14px; }
+  #compass { width: 100%; max-width: 228px; display: block; margin: 0 auto; }
+  .azline { text-align: center; margin: 6px 0 0; }
+  #az { font-size: 20px; margin-right: 6px; }
+  #vad { color: var(--mute); }
+  .meter { display: grid; grid-template-columns: 120px 1fr 64px; align-items: center; gap: 10px; margin: 8px 0; }
+  .bar { height: 12px; background: #eef0f3; border-radius: 6px; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 60ms linear; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--mute); }
+  .listen label { margin-right: 14px; white-space: nowrap; }
+  .hint { color: var(--mute); font-size: 12px; }
+  .warn { color: var(--warn); }
+  #timer { font-variant-numeric: tabular-nums; min-width: 48px; }
+  .take { border-top: 1px solid var(--line); padding: 12px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .take:first-child { border-top: 0; padding-top: 0; }
+  .take h3 { margin: 0 0 4px; font-size: 15px; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 2px 10px 2px 0; text-align: right; font-weight: normal; }
+  th { color: var(--mute); font-size: 12px; }
+  td:first-child, th:first-child { text-align: left; }
+  .player { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 6px; margin: 4px 0; }
+  audio { width: 100%; height: 32px; }
+  @media (max-width: 720px) { .live, .take { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="card row">
+    <h1>Beamforming mic</h1>
+    <span id="status">Not connected</span>
+    <button id="connect" class="primary">Connect board</button>
+  </header>
+
+  <section class="live">
+    <div class="card">
+      <h2>Look direction</h2>
+      <svg id="compass" viewBox="-110 -110 220 220" aria-label="Beam look direction">
+        <circle r="96" fill="none" stroke="#e2e5ea" stroke-width="2"/>
+        <g id="mics"></g>
+        <line id="beam" x1="0" y1="0" x2="88" y2="0" stroke="#9aa3b2" stroke-width="6" stroke-linecap="round"/>
+        <circle r="6" fill="#1c2230"/>
+      </svg>
+      <p class="azline"><b id="az">–</b> <span id="vad">no data</span></p>
+      <p class="hint">Seen from above, mic 0 on the right, angles counter-clockwise. Green while the board's VAD hears speech.</p>
+    </div>
+    <div class="card">
+      <h2>Levels</h2>
+      <div class="meter"><span>Mic 0 (raw)</span><div class="bar"><div id="m0"></div></div><span class="num" id="m0n">–</span></div>
+      <div class="meter"><span>Beam</span><div class="bar"><div id="m1"></div></div><span class="num" id="m1n">–</span></div>
+      <div class="meter"><span>Beam + Wiener</span><div class="bar"><div id="m2"></div></div><span class="num" id="m2n">–</span></div>
+      <h2 style="margin-top:18px">Listen live</h2>
+      <div class="listen">
+        <label><input type="radio" name="listen" value="off" checked> Off</label>
+        <label><input type="radio" name="listen" value="0"> Mic 0 (raw)</label>
+        <label><input type="radio" name="listen" value="1"> Beam</label>
+        <label><input type="radio" name="listen" value="2"> Beam + Wiener</label>
+      </div>
+      <p class="hint">Use headphones: speakers next to the board feed back into it. Switch while someone talks to hear each stage.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Record</h2>
+    <div class="row">
+      <input type="text" id="name" placeholder="take name, e.g. fan_talker_front" spellcheck="false">
+      <button id="record" disabled>● Record</button>
+      <span id="timer"></span>
+      <button id="folder">Choose folder…</button>
+      <span id="folderName" class="hint">Recordings go in a folder you pick (e.g. python/captures).</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Takes</h2>
+    <div id="takes"><p class="hint">No takes yet. Each take saves mic0.wav, beam.wav, beam_wiener.wav, mics_8ch.wav, track.csv and take.json, lined up sample for sample.</p></div>
+  </section>
+</main>
+
+<script>
+// ---- Must match the firmware (array_config.h, stream.c) ----
+const FS = 48000;
+const BLOCK = 48;            // samples per packet (1 ms)
+const OUT_DELAY = 1024;      // beam and out lag the mics by this many samples
+const HEADER = 12;           // "BEAM", seq u32, look direction x10 u16, flags u8, channels u8
+const NAMES = ['Mic 0 (raw)', 'Beam', 'Beam + Wiener'];
+
+const $ = id => document.getElementById(id);
+let port = null;
+let pending = new Uint8Array(0);     // bytes not yet parsed
+let lastSeq = null;
+let settle = 0;                      // packets to skip gap counting for after connecting
+const stats = { bytes: 0, gaps: 0, late: 0 };     // late = packets whose processed audio was stale
+const live = { az: null, speech: false, sumsq: [0, 0, 0], n: 0 };
+let listen = null;                   // channel being played: null, 0 (mic 0), 1 (beam), 2 (beam + Wiener)
+let player = null;                   // { ctx, node }
+let take = null;                     // the recording in progress
+let dir = null;                      // folder the takes are saved in
+
+// ---- Connection ----
+async function connect(p) {
+  if (port) return;
+  try {
+    await p.open({ baudRate: 115200, bufferSize: 1 << 20 });   // baud rate is ignored by USB CDC
+  } catch (e) {
+    setStatus(`Could not open the board: ${e.message}`);
+    return;
+  }
+  port = p;
+  $('connect').disabled = true;
+  pending = new Uint8Array(0);
+  lastSeq = null;
+  settle = 50;                       // the board's buffer holds packets from before the port opened
+  readLoop();
+}
+
+async function readLoop() {
+  const reader = port.readable.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      onBytes(value);
+    }
+  } catch (e) {
+    // unplugged
+  } finally {
+    reader.releaseLock();
+    try { await port.close(); } catch (e) {}
+    port = null;
+    $('connect').disabled = false;
+    if (take) finishTake();
+    setStatus('Board disconnected. Plug it back in; it reconnects by itself.');
+    $('record').disabled = true;
+  }
+}
+
+$('connect').onclick = async () => {
+  try {
+    const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x0483, usbProductId: 0x5740 }] });
+    await connect(p);
+  } catch (e) { /* picker closed */ }
+};
+
+if (!('serial' in navigator)) {
+  setStatus('This browser has no Web Serial. Open the page in Chrome or Edge.');
+  $('connect').disabled = true;
+} else {
+  navigator.serial.addEventListener('connect', e => connect(e.target));    // a board we were allowed before
+  navigator.serial.getPorts().then(ports => { if (ports.length) connect(ports[0]); });
+}
+
+function setStatus(text, ok = false) {
+  $('status').textContent = text;
+  $('status').className = ok ? 'ok' : '';
+}
+
+// ---- Packets ----
+function onBytes(chunk) {
+  stats.bytes += chunk.length;
+  const buf = new Uint8Array(pending.length + chunk.length);
+  buf.set(pending);
+  buf.set(chunk, pending.length);
+
+  const play = [];
+  let i = 0;
+  for (;;) {
+    const j = findMagic(buf, i);
+    if (j < 0) { i = Math.max(i, buf.length - 3); break; }    // keep a possible partial "BEAM"
+    if (buf.length - j < HEADER) { i = j; break; }
+    const nCh = buf[j + 11];
+    if (nCh < 3 || nCh > 10) { i = j + 1; continue; }          // "BEAM" inside the audio, not a header
+    const size = HEADER + BLOCK * nCh * 2;
+    if (buf.length - j < size) { i = j; break; }
+    onPacket(buf.slice(j, j + size), nCh, play);
+    i = j + size;
+  }
+  pending = buf.slice(i);
+  if (play.length && player) {
+    const f = new Float32Array(play.length * BLOCK);
+    play.forEach((b, k) => f.set(b, k * BLOCK));
+    player.node.port.postMessage(f, [f.buffer]);
+  }
+}
+
+function findMagic(b, from) {
+  for (let k = from; k + 3 < b.length; k++) {
+    if (b[k] === 0x42 && b[k + 1] === 0x45 && b[k + 2] === 0x41 && b[k + 3] === 0x4D) return k;
+  }
+  return -1;
+}
+
+function onPacket(bytes, nCh, play) {
+  const v = new DataView(bytes.buffer);
+  const seq = v.getUint32(4, true);
+  const az = v.getUint16(8, true) / 10;
+  const flags = bytes[10];
+  const pcm = new Int16Array(bytes.buffer, HEADER, BLOCK * nCh);   // mic 0 .. mic n-3, beam, out, mic 0, ...
+  const cols = [0, nCh - 2, nCh - 1];                               // mic 0, beam, beam + Wiener
+
+  if (settle > 0) settle--;
+  else if (lastSeq !== null) {
+    const lost = (seq - lastSeq - 1) >>> 0;
+    if (lost) {
+      stats.gaps++;
+      if (take) for (let k = 0; k < Math.min(lost, 1000); k++) addToTake(new Int16Array(BLOCK * nCh), nCh, NaN, 0);
+    }
+  }
+  lastSeq = seq;
+  live.az = az;
+  live.speech = (flags & 1) !== 0;
+  if (flags & 4) stats.late++;
+
+  for (let s = 0; s < BLOCK; s++) {
+    for (let c = 0; c < 3; c++) {
+      const x = pcm[s * nCh + cols[c]];
+      live.sumsq[c] += x * x;
+    }
+  }
+  live.n += BLOCK;
+
+  if (listen !== null) {
+    const f = new Float32Array(BLOCK);
+    for (let s = 0; s < BLOCK; s++) f[s] = pcm[s * nCh + cols[listen]] / 32768;
+    play.push(f);
+  }
+  if (take) addToTake(pcm, nCh, az, flags);
+}
+
+// ---- Live view ----
+function drawMics() {
+  let g = '';
+  for (let m = 0; m < 8; m++) {
+    const a = m * Math.PI / 4, x = 72 * Math.cos(a), y = -72 * Math.sin(a);
+    g += `<circle cx="${x}" cy="${y}" r="8" fill="#eef0f3" stroke="#9aa3b2"/>` +
+         `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="10" fill="#687083">${m}</text>`;
+  }
+  $('mics').innerHTML = g;
+}
+drawMics();
+
+let lastBytes = 0, lastRateTime = performance.now();
+function refresh() {
+  const now = performance.now();
+  if (port && now - lastRateTime > 1000) {
+    const rate = (stats.bytes - lastBytes) / ((now - lastRateTime) / 1000);
+    lastBytes = stats.bytes;
+    lastRateTime = now;
+    setStatus(`Connected · ${(rate / 1000).toFixed(0)} kB/s · ${stats.gaps} gaps` +
+              (stats.late ? ` · ${stats.late} late packets (board fell behind)` : ''), rate > 0);
+    $('record').disabled = rate === 0 && !take;
+  }
+  if (live.az !== null) {
+    const a = live.az * Math.PI / 180;
+    $('beam').setAttribute('x2', (88 * Math.cos(a)).toFixed(1));
+    $('beam').setAttribute('y2', (-88 * Math.sin(a)).toFixed(1));
+    $('beam').setAttribute('stroke', live.speech ? '#15803d' : '#9aa3b2');
+    $('az').textContent = `${live.az.toFixed(0)}°`;
+    $('vad').textContent = live.speech ? 'speech' : 'noise only';
+    $('vad').style.color = live.speech ? 'var(--speech)' : '';
+  }
+  if (live.n > 0) {
+    for (let c = 0; c < 3; c++) {
+      const db = 10 * Math.log10(live.sumsq[c] / live.n / (32768 * 32768) + 1e-12);
+      $('m' + c).style.width = `${Math.max(0, Math.min(100, (db + 80) / 80 * 100))}%`;
+      $('m' + c + 'n').textContent = `${db.toFixed(0)} dB`;
+      live.sumsq[c] = 0;
+    }
+    live.n = 0;
+  }
+  if (take) $('timer').textContent = fmtTime(take.blocks / 1000);
+  requestAnimationFrame(refresh);
+}
+requestAnimationFrame(refresh);
+
+// ---- Listening: a small ring buffer in an AudioWorklet ----
+const WORKLET = `
+class Player extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(48000); this.r = 0; this.w = 0; this.primed = false;
+    this.port.onmessage = e => {
+      const x = e.data, L = this.buf.length;
+      for (let i = 0; i < x.length; i++) { this.buf[this.w] = x[i]; this.w = (this.w + 1) % L; }
+      if ((this.w - this.r + L) % L > 9600) this.r = (this.w - 2400 + L) % L;   // > 200 ms behind: skip to 50 ms
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0][0], L = this.buf.length, have = (this.w - this.r + L) % L;
+    if (!this.primed && have >= 2400) this.primed = true;                       // wait for 50 ms before playing
+    for (let i = 0; i < out.length; i++) {
+      if (!this.primed || this.r === this.w) { out[i] = 0; this.primed = false; continue; }
+      out[i] = this.buf[this.r]; this.r = (this.r + 1) % L;
+    }
+    return true;
+  }
+}
+registerProcessor('player', Player);`;
+
+document.querySelectorAll('input[name=listen]').forEach(el => el.onchange = async () => {
+  listen = el.value === 'off' ? null : Number(el.value);
+  if (listen !== null && !player) {
+    const ctx = new AudioContext({ sampleRate: FS });
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
+    const node = new AudioWorkletNode(ctx, 'player', { outputChannelCount: [1] });
+    node.connect(ctx.destination);
+    player = { ctx, node };
+  }
+});
+
+// ---- Recording ----
+$('folder').onclick = () => pickFolder();
+
+async function pickFolder() {
+  try {
+    dir = await window.showDirectoryPicker({ id: 'captures', mode: 'readwrite' });
+  } catch (e) {
+    return false;                                        // picker closed
+  }
+  $('folderName').textContent = `Saving to: ${dir.name}/`;
+  await loadTakes();
+  return true;
+}
+
+$('record').onclick = async () => {
+  if (take) {
+    stopTake();
+    return;
+  }
+  if (!dir && !(await pickFolder())) return;
+  const name = ($('name').value.trim() || `take_${stamp()}`).replace(/[^A-Za-z0-9_-]+/g, '_');
+  take = { name, chunks: [], track: [], blocks: 0, tail: null, nCh: 0, gaps: stats.gaps, late: stats.late };
+  $('record').textContent = '■ Stop';
+  $('record').className = 'rec';
+};
+
+function addToTake(pcm, nCh, az, flags) {
+  take.nCh = nCh;
+  take.chunks.push(pcm);
+  if (take.tail === null) {
+    take.track.push([az, flags & 1, (flags >> 1) & 1]);
+    take.blocks++;
+  } else if (--take.tail <= 0) {
+    finishTake();
+  }
+}
+
+function stopTake() {
+  take.tail = Math.ceil(OUT_DELAY / BLOCK);            // keep going until the processed channels have caught up
+  $('record').disabled = true;
+}
+
+async function finishTake() {
+  const t = take;
+  take = null;
+  $('record').textContent = '● Record';
+  $('record').className = '';
+  $('record').disabled = !port;
+  $('timer').textContent = '';
+
+  // Line up: processed sample i + OUT_DELAY belongs with raw sample i
+  const n = t.nCh, nMics = n - 2;
+  const total = t.chunks.length * BLOCK;
+  const N = Math.min(t.blocks * BLOCK, total - OUT_DELAY);
+  if (N <= 0) return;
+  const all = new Int16Array(total * n);
+  t.chunks.forEach((c, k) => all.set(c, k * BLOCK * n));
+  const mics = new Int16Array(N * nMics), versions = [new Int16Array(N), new Int16Array(N), new Int16Array(N)];
+  const speech = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    for (let m = 0; m < nMics; m++) mics[i * nMics + m] = all[i * n + m];
+    versions[0][i] = all[i * n];
+    versions[1][i] = all[(i + OUT_DELAY) * n + n - 2];
+    versions[2][i] = all[(i + OUT_DELAY) * n + n - 1];
+    speech[i] = t.track[Math.floor(i / BLOCK)][1];
+  }
+
+  const info = {
+    name: t.name, date: new Date().toISOString(), seconds: N / FS, mics: nMics,
+    gaps: stats.gaps - t.gaps, late_packets: stats.late - t.late, out_delay: OUT_DELAY,
+    levels: compare(versions, speech),
+  };
+  const files = {
+    'mic0.wav': wav(versions[0], 1), 'beam.wav': wav(versions[1], 1), 'beam_wiener.wav': wav(versions[2], 1),
+    [`mics_${nMics}ch.wav`]: wav(mics, nMics),
+    'track.csv': new Blob(['time_s,look_az_deg,speech,doa_valid\n' + t.track.slice(0, Math.ceil(N / BLOCK))
+      .map((r, k) => `${(k / 1000).toFixed(3)},${isNaN(r[0]) ? '' : r[0].toFixed(1)},${r[1]},${r[2]}`).join('\n')]),
+    'take.json': new Blob([JSON.stringify(info, null, 2)]),
+  };
+  try {
+    const folder = await newFolder(t.name);
+    for (const [fname, blob] of Object.entries(files)) {
+      const w = await (await folder.getFileHandle(fname, { create: true })).createWritable();
+      await w.write(blob);
+      await w.close();
+    }
+    info.name = folder.name;
+  } catch (e) {
+    alert(`Could not save the take: ${e.message}`);
+  }
+  showTake(info, [files['mic0.wav'], files['beam.wav'], files['beam_wiener.wav']], true);
+}
+
+async function newFolder(name) {
+  let candidate = name;
+  for (let k = 2; ; k++) {
+    try {
+      await dir.getDirectoryHandle(candidate);
+      candidate = `${name}_${k}`;                       // exists: don't overwrite it
+    } catch (e) {
+      return dir.getDirectoryHandle(candidate, { create: true });
+    }
+  }
+}
+
+// Level of each version where the VAD said noise only, and where it said speech (dBFS)
+function compare(versions, speech) {
+  return versions.map((x, c) => {
+    let sn = 0, nn = 0, ss = 0, ns = 0;
+    for (let i = 0; i < x.length; i++) {
+      const p = (x[i] / 32768) ** 2;
+      if (speech[i]) { ss += p; ns++; } else { sn += p; nn++; }
+    }
+    const db = (s, k) => k ? +(10 * Math.log10(s / k + 1e-12)).toFixed(1) : null;
+    return { version: NAMES[c], noise_dbfs: db(sn, nn), speech_dbfs: db(ss, ns) };
+  });
+}
+
+function wav(samples, channels) {
+  const h = new DataView(new ArrayBuffer(44));
+  const tag = (o, s) => [...s].forEach((ch, k) => h.setUint8(o + k, ch.charCodeAt(0)));
+  tag(0, 'RIFF'); h.setUint32(4, 36 + samples.byteLength, true); tag(8, 'WAVEfmt ');
+  h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, channels, true);
+  h.setUint32(24, FS, true); h.setUint32(28, FS * channels * 2, true); h.setUint16(32, channels * 2, true);
+  h.setUint16(34, 16, true); tag(36, 'data'); h.setUint32(40, samples.byteLength, true);
+  return new Blob([h, samples], { type: 'audio/wav' });
+}
+
+// ---- Takes list ----
+function showTake(info, blobs, atTop) {
+  const box = $('takes');
+  if (!box.querySelector('.take')) box.innerHTML = '';
+  const el = document.createElement('div');
+  el.className = 'take';
+  const ref = info.levels[0].noise_dbfs;
+  const rows = info.levels.map(r => `<tr><td>${r.version}</td><td>${r.noise_dbfs ?? '–'}</td>` +
+    `<td>${r.speech_dbfs ?? '–'}</td><td>${r.noise_dbfs != null && ref != null ? (r.noise_dbfs - ref).toFixed(1) : '–'}</td></tr>`).join('');
+  el.innerHTML = `
+    <div>
+      <h3>${info.name}</h3>
+      <div class="hint">${fmtTime(info.seconds)} · ${new Date(info.date).toLocaleString()}` +
+      `${info.gaps ? ` · <span class="warn">${info.gaps} USB gaps</span>` : ''}</div>
+      <table style="margin-top:8px">
+        <tr><th></th><th>noise only</th><th>speech</th><th>noise vs mic 0</th></tr>${rows}
+      </table>
+      <p class="hint">dBFS, split by the board's VAD. The drop in the noise-only column is noise removed; the speech column drops by the noise and room echo under the speech.</p>
+    </div>
+    <div>${blobs.map((b, c) => `<div class="player"><span>${NAMES[c]}</span><audio controls preload="metadata" src="${URL.createObjectURL(b)}"></audio></div>`).join('')}</div>`;
+  if (atTop) box.prepend(el); else box.append(el);
+}
+
+async function loadTakes() {
+  $('takes').innerHTML = '';
+  const found = [];
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind !== 'directory') continue;
+    try {
+      const info = JSON.parse(await (await (await h.getFileHandle('take.json')).getFile()).text());
+      info.name = name;
+      const blobs = await Promise.all(['mic0.wav', 'beam.wav', 'beam_wiener.wav']
+        .map(async f => (await h.getFileHandle(f)).getFile()));
+      found.push([info, blobs]);
+    } catch (e) { /* not a take folder */ }
+  }
+  found.sort((a, b) => b[0].date.localeCompare(a[0].date)).forEach(([info, blobs]) => showTake(info, blobs, false));
+  if (!found.length) $('takes').innerHTML = '<p class="hint">No takes in this folder yet.</p>';
+}
+
+function fmtTime(s) {
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+}
+
+function stamp() {
+  const d = new Date(), p = x => String(x).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+</script>
+</body>
+</html>

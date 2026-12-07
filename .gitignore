@@ -57,3 +57,9 @@ CLAUDE.local.md
 
 .history/
 hardware/kicad/beamformer/.history/
+
+# PC test builds and their outputs (firmware/*/test)
+firmware/*/test/run_chain
+firmware/*/test/run_leds
+firmware/*/test/*.wav
+firmware/*/test/*.csv

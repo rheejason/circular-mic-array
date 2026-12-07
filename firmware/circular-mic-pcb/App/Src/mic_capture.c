@@ -3,13 +3,14 @@
  *
  * The DMA fills a circular buffer of two 1 ms halves. Each half: 48 frames x 8 slots of 32 bits.
  * Per half: drop the cached copy, put the slots in mic order, remove DC, apply the gain, cut to 16 bits,
- * then hand the block to the stream and the DOA.
+ * then hand the block to the speech chain, the stream and the DOA.
  */
 #include "mic_capture.h"
 #include "array_config.h"
 #include "main.h"
 #include "stream.h"
 #include "doa.h"
+#include "beamformer.h"
 
 #define HALF_WORDS      (BLOCK_SAMPLES * TDM_SLOTS)    // 384 32-bit words = 1 ms
 #define BUF_WORDS       (2U * HALF_WORDS)              // DMA fills one half while we read the other
@@ -38,6 +39,7 @@ static const uint8_t slot_of_mic[NUM_MICS] = {3, 0, 1, 6, 7, 4, 5, 2};
 /* Buffers */
 static int32_t dma_buf[BUF_WORDS] __attribute__((aligned(32)));   // DMA target (AXI SRAM via .bss, not DTCM)
 static int16_t pcm_block[BLOCK_SAMPLES * NUM_MICS];               // 1 ms of audio: m0 m1 ... m7 m0 ...
+static int16_t proc_block[BLOCK_SAMPLES * 2U];                    // 1 ms of processed audio: beam out beam out ...
 
 /* DC blocker state per mic: y[n] = x[n] - x[n-1] + DC_POLE * y[n-1] */
 static float dc_x1[NUM_MICS], dc_y1[NUM_MICS];
@@ -81,7 +83,9 @@ static void process_block(const int32_t *tdm)   // runs in the DMA interrupt, on
         }
     }
 
-    stream_push(pcm_block);
+    beam_push(pcm_block);
+    beam_pop(proc_block);           // processed audio, OUT_DELAY samples behind pcm_block
+    stream_push(pcm_block, proc_block);
     doa_push(pcm_block);
 
     g_cb_count++;

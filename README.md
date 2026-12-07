@@ -12,4 +12,5 @@ and acoustic imager).
 | `hardware/mechanical/` | Bench rig mount and enclosure (STEP / 3MF exports) | Fusion 360 |
 | `hardware/bom/` | Bills of materials | |
 | `hardware/datasheets/` | Key part datasheets | |
-| `python/tools/` | PC side: USB stream receiver, beam check | Python |
+| `recorder/` | PC side: live view, listening and named takes (raw / beam / beam + Wiener) over USB | Web page (Chrome, Edge) |
+| `python/tools/` | PC side from the terminal: USB stream receiver and recorder, rig beam check | Python |

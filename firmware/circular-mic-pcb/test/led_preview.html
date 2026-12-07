@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED ring preview</title>
+<!--
+  Plays back run_leds output (what led_ring.c writes to each LED every 20 ms). Load one CSV, or two to compare
+  side by side. Brightness is shown as the LED's light (duty), gamma-encoded for the screen.
+-->
+<style>
+  body { margin: 0; background: #111418; color: #d8dde6; font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .panel { background: #181c22; border: 1px solid #2a303a; border-radius: 10px; padding: 12px; text-align: center; }
+  .panel h2 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+  .panel input { color: #8a93a3; font-size: 12px; }
+  svg { width: 100%; max-width: 320px; }
+  .controls { display: flex; gap: 12px; align-items: center; margin: 16px 0 6px; flex-wrap: wrap; }
+  button, select { font: inherit; background: #232934; color: #d8dde6; border: 1px solid #39414e; border-radius: 6px; padding: 5px 12px; }
+  input[type=range] { flex: 1; min-width: 200px; }
+  #time { font-variant-numeric: tabular-nums; min-width: 64px; }
+  #what { color: #8a93a3; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LED ring preview</h1>
+  <div class="rings" id="rings"></div>
+  <div class="controls">
+    <button id="play">Play</button>
+    <input type="range" id="scrub" min="0" max="0" value="0">
+    <span id="time">0.00 s</span>
+    <select id="speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option></select>
+  </div>
+  <div id="what">Load a CSV from run_leds.</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const slots = [];           // one panel element per ring
+const panels = [];          // loaded data per ring: { ledAz, rows: [[t, talker_az, led0..15]], leds, talker }
+let t = 0, playing = false, last = 0;
+
+function parse(text) {
+  const lines = text.trim().split('\n');
+  const ledAz = lines[0].split(',').slice(1).map(Number);
+  const rows = lines.slice(2).map(l => l.split(',').map(Number));
+  return { ledAz, rows };
+}
+
+function makePanel(i, name) {
+  const el = document.createElement('div');
+  el.className = 'panel';
+  el.innerHTML = `<h2>${name}</h2><svg viewBox="-120 -120 240 240"></svg><div><input type="file" accept=".csv"></div>`;
+  $('rings').append(el);
+  el.querySelector('input').onchange = async e => {
+    const f = e.target.files[0];
+    if (f) setPanel(i, f.name, await f.text());
+  };
+  return el;
+}
+
+function setPanel(i, name, text) {
+  const { ledAz, rows } = parse(text);
+  const el = slots[i] || (slots[i] = makePanel(i, name));
+  el.querySelector('h2').textContent = name;
+  const svg = el.querySelector('svg');
+  let g = `<defs><filter id="blur${i}" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="7"/></filter></defs>
+    <circle r="100" fill="none" stroke="#2a303a" stroke-width="14"/>`;
+  for (let m = 0; m < 8; m++) {         // mics, for orientation: mic 0 on the right, counter-clockwise
+    const a = m * Math.PI / 4;
+    g += `<circle cx="${62 * Math.cos(a)}" cy="${-62 * Math.sin(a)}" r="3" fill="#39414e"/>`;
+  }
+  g += `<line class="talker" x1="0" y1="0" x2="0" y2="0" stroke="#5b8def" stroke-width="2" stroke-dasharray="4 4"/>`;
+  ledAz.forEach(az => {
+    const a = az * Math.PI / 180, x = 100 * Math.cos(a), y = -100 * Math.sin(a);
+    g += `<g class="led" opacity="0"><circle cx="${x}" cy="${y}" r="13" fill="#cfe8ff" filter="url(#blur${i})"/>` +
+         `<circle cx="${x}" cy="${y}" r="5" fill="#ffffff"/></g>`;
+  });
+  svg.innerHTML = g;
+  panels[i] = { ledAz, rows, leds: [...svg.querySelectorAll('.led')], talker: svg.querySelector('.talker') };
+  $('scrub').max = Math.max(...panels.filter(Boolean).map(p => p.rows.at(-1)[0]));
+  draw();
+}
+
+function draw() {
+  $('scrub').value = t;
+  $('time').textContent = `${(t / 1000).toFixed(2)} s`;
+  let what = '';
+  for (const p of panels.filter(Boolean)) {
+    const r = p.rows[Math.min(p.rows.length - 1, Math.round(t / 20))];
+    p.leds.forEach((el, k) => el.setAttribute('opacity', Math.pow(r[2 + k] / 255, 1 / 2.2).toFixed(3)));
+    const az = r[1], a = az * Math.PI / 180;
+    p.talker.setAttribute('x2', az >= 0 ? (80 * Math.cos(a)).toFixed(1) : 0);
+    p.talker.setAttribute('y2', az >= 0 ? (-80 * Math.sin(a)).toFixed(1) : 0);
+    what = az >= 0 ? `Talker at ${az.toFixed(0)}° (dashed line); the DOA adds ±6° of jitter.` : 'Nobody talking.';
+  }
+  $('what').textContent = what;
+}
+
+function tick(now) {
+  if (!playing) return;
+  t += (now - last) * Number($('speed').value);
+  last = now;
+  if (t > Number($('scrub').max)) t = 0;
+  draw();
+  requestAnimationFrame(tick);
+}
+
+$('play').onclick = () => {
+  playing = !playing;
+  $('play').textContent = playing ? 'Pause' : 'Play';
+  last = performance.now();
+  requestAnimationFrame(tick);
+};
+$('scrub').oninput = e => { t = Number(e.target.value); draw(); };
+
+// CSVs embedded in the page (<script type="text/csv" data-name="...">) load by themselves; otherwise pick files
+const embedded = [...document.querySelectorAll('script[type="text/csv"]')];
+embedded.forEach((s, i) => setPanel(i, s.dataset.name, s.textContent));
+if (!embedded.length) { slots[0] = makePanel(0, 'A'); slots[1] = makePanel(1, 'B (optional)'); }
+</script>
+</body>
+</html>

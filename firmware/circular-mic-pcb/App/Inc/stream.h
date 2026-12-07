@@ -1,15 +1,16 @@
 /*
- * stream.h: 1 ms packets of all 8 mics over USB CDC (read on the PC by python/tools/stream_rx.py)
+ * stream.h: 1 ms packets of the mics and the processed audio over USB CDC (read on the PC by recorder/index.html
+ * and python/tools/stream_rx.py)
  */
 #ifndef INC_STREAM_H_
 #define INC_STREAM_H_
 
 #include <stdint.h>
 
-void stream_push(const int16_t *block);  // add 1 ms of the 8 mics (called from the audio interrupt)
-void stream_task(void);                  // send waiting packets over USB (called from the main loop)
+void stream_push(const int16_t *mics, const int16_t *proc);  // add 1 ms: 8 mics + (beam, out) (audio interrupt)
+void stream_task(void);                                      // send waiting packets over USB (main loop)
 
 /* Debug values (Live Expressions) */
-extern volatile uint32_t g_stream_drops; // blocks dropped because the ring was full (should be 0)
+extern volatile uint32_t g_stream_drops; // blocks dropped because the ring was full (expected while no PC app has the port open)
 
 #endif /* INC_STREAM_H_ */

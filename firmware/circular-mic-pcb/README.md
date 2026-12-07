@@ -7,18 +7,25 @@ The CubeMX config was verified with the bring-up test (now in `../archive/board-
 
 | File | Job |
 |---|---|
-| `array_config.h` | 8 mics, 55 mm, `BOARD_FLIPPED`, capture gain, DOA constants |
-| `app_main.c` | Called from `main.c`: caches on, starts LEDs, DOA and capture; main loop |
-| `mic_capture.c` | SAI DMA halves (1 ms) → slot-to-mic remap → DC blocker → gain → int16 block |
-| `stream.c` | "MIC8" packets (776 B per ms) over USB CDC, read by `python/tools/stream_rx.py` |
+| `array_config.h` | 8 mics, 55 mm, `BOARD_FLIPPED`, capture gain, DOA constants, speech-chain constants (each names its `sim_config.m` field) |
+| `app_main.c` | Called from `main.c`: caches on, starts LEDs, DOA, beamformer and capture; main loop; points the beam at the DOA (`g_beam_follow_doa`) |
+| `mic_capture.c` | SAI DMA halves (1 ms) → slot-to-mic remap → DC blocker → gain → int16 block → beamformer, stream, DOA |
 | `doa.c` | GCC-PHAT + SRP-PHAT, copied unchanged from `nucleo-proto` (only `array_config.h` differs) |
-| `led_ring.c` | Talker direction as a soft cos² hill on the ring; tunables at the top of the file |
+| `beamformer.c` | Speech chain one hop at a time (the sim chain in `study/sim/lib`: `stft_mc` → `vad_energy` → `beamform` → `wiener_gain` → `istft_mc`), 512 / hop 256 |
+| `vad.c` | Energy VAD (port of `vad_energy.m`): band energy vs a 1.5 s minimum floor, 6 dB threshold, 100 ms hang |
+| `mvdr.c` | Blend MVDR (port of `beamform.m` 'blend', `mvdr_w.m`, `steer_vec.m`, `diffuse_coh.m`): noise covariance, Cholesky solve |
+| `wiener.c` | Decision-directed Wiener post-filter (port of `wiener_gain.m`), μ = 0.5, floor −15 dB |
+| `stream.c` | "BEAM" packets over USB CDC (972 B per ms): 8 raw mics + beam + beam+Wiener, look direction, VAD flag |
+| `led_ring.c` | Talker direction as a soft cos² hill on the ring: small moves slide, a new talker elsewhere fades in as the old one fades out; spins once at power-up; tunables at the top of the file |
+
+`test/` runs the speech chain on a PC against WAV files, and previews the LED ring (see `test/README.md`). The PC side is `recorder/` (web
+page: live view, listening, named takes) and `python/tools/stream_rx.py` (terminal).
 
 `Core/Src/tlc59116.c` is the LED chip driver. CMSIS-DSP (`Drivers/CMSIS/DSP`) is linked as in `nucleo-proto`.
 
-## CubeMX: the one change before building
+## CubeMX: the USB device stack (already applied)
 
-The .ioc enables the USB peripheral but not the USB device stack, so `usbd_cdc_if.h` doesn't exist yet.
+Done in the .ioc ("Updated CubeMX for USB device"); kept as the checklist for regenerating.
 
 1. *Middleware and Software Packs → USB_DEVICE*: **Class For FS IP = Communication Device Class (Virtual Port Com)**.
 2. Same panel, *Parameter Settings*: **USBD_SELF_POWERED = Disabled** (the board is powered from USB).
@@ -34,14 +41,37 @@ Nothing else changes: the clocks (400 MHz core, PLL2 → SAI 49.152 MHz, PLL3 �
 Live Expressions: `g_cb_count` (+1000/s), `g_sai_err_count` (0), `g_stream_drops` (0), `g_clip_count` (0 in normal
 speech), `g_doa_updates` (~10/s), `g_doa_overruns` (0), `g_led_i2c_errors` (0).
 
+Speech chain: `g_beam_cycles` (CPU cycles for the last frame; the budget is one hop, 5.33 ms = 2.1 M cycles at
+400 MHz), `g_beam_overruns` and `g_beam_late` (0: the main loop kept up), `g_beam_az` (look direction),
+`g_vad_speech`, `g_vad_level_db` / `g_vad_floor_db`, `g_wiener_gain_db` (mean gain over 300–4000 Hz, last frame),
+`g_mvdr_noise_frames` (superdirective until 16, then the blend), `g_mvdr_solve_fails` (0). Set
+`g_beam_follow_doa = 0` and write `g_beam_az` to hold the beam on a fixed direction.
+
+The Debug build now compiles with `-O2` (it was `-O0`, unoptimized); debugging still works, some variables show as
+optimized out.
+
 ```bash
-python python/tools/stream_rx.py check -s 10      # framing, gaps and per-mic levels
-python python/tools/stream_rx.py tap               # tap mic m: must print channel m
-python python/tools/stream_rx.py record -s 10 -o board_first   # WAVs in python/captures/
+python3 python/tools/stream_rx.py check -s 10      # framing, gaps and levels
+python3 python/tools/stream_rx.py tap               # tap mic m: must print channel m
+python3 python/tools/stream_rx.py record -s 10 -o board_first   # take folder in python/captures/
 ```
 
-If the tap test shows the channels mirrored around the ring, set `BOARD_FLIPPED 1`. LED test knobs
-(no talking needed): `g_led_test_az` = an angle shows a fixed hill, `g_led_spin_dps` = 20 sweeps it round.
+or open the recorder page (`recorder/README.md`). If the tap test shows the channels mirrored around the ring, set
+`BOARD_FLIPPED 1`. LED test knobs (no talking needed): `g_led_test_az` = an angle shows a fixed hill (write 30,
+then 210, to see a talker switch), `g_led_spin_dps` = 20 sweeps it round. If the PC reports USB gaps, set `STREAM_MICS 1` (mic 0 only on the wire).
+
+## Running from USB alone (no ST-LINK)
+
+Nothing in the firmware waits for the debugger: plugged into a computer, the board should boot, spin the LED ring
+once (1 s), start the DSP and stream. If it only runs with the ST-LINK attached, the ST-LINK is powering it
+(a V2 clone drives 3.3 V on J1 pin 1). Check with only the USB-C cable plugged in:
+
+| Measure | Reading | Cause |
+|---|---|---|
+| TP12 (+5V) | 0 V with a C-to-C cable, 5 V with an A-to-C cable | R21 / R22 (5.1 k CC pull-downs) missing or not soldered: a C-to-C host gives no VBUS without them |
+| TP12 (+5V) | 0 V with any cable | J2 VBUS / GND pins not soldered (the mid-mount USB4145 hides them) |
+| TP11 (+3V3) | 0 V with 5 V at TP12 | U5 (MCP1826S) soldering or orientation |
+| both fine, no LED spin | | firmware not flashed or stuck in `Error_Handler`; attach the debugger and look |
 
 ## Reference: the original port plan (already applied)
 

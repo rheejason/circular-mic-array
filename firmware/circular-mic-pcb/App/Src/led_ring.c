@@ -15,9 +15,11 @@
  * Perceptual brightness: gamma is applied only to the overall fade level, never per LED. Applying it per
  *   LED would bend the shape and the hill would pulse brighter/dimmer as it moves between LEDs.
  *
- * Motion: the drawn angle glides toward each new estimate (~10 per second from the DOA) so it doesn't jump,
- *   and the whole hill fades out once nobody has talked for LED_HOLD_MS. When it is dark, a new talker
- *   appears in place instead of sliding in from the old spot.
+ * Motion: each LED fades toward its brightness in the hill at the newest estimate (~10 per second from the
+ *   DOA). A small move (a talker shifting, DOA jitter) slides the hill; a big jump (the other side of the
+ *   table talks) fades the old spot out while the new one fades in, instead of sweeping round the ring.
+ *   Every LED fades the same way, so the total light stays at 2 LEDs' worth through any change. The whole
+ *   ring fades out once nobody has talked for LED_HOLD_MS; when it is dark, a new talker appears in place.
  */
 #include <math.h>
 #include "led_ring.h"
@@ -28,13 +30,14 @@
 /* Tunables: change these after looking at it in the enclosure */
 #define LED_HALF_WIDTH_DEG  45.0f   // hill reaches 0 this far from the talker. Keep a multiple of 11.25, >= 22.5
 #define LED_MAX_DUTY        255.0f  // centre brightness at full level (0..255); lower it if it glares
-#define LED_GLIDE_MS        120.0f  // time constant of the hill sliding to a new angle
+#define LED_MOVE_MS         120.0f  // time constant of each LED fading to its new brightness (moves and switches)
 #define LED_FADE_IN_MS      150.0f  // dark -> full
 #define LED_HOLD_MS         1000U   // keep showing the last angle this long after the last speech update
 #define LED_FADE_OUT_MS     700.0f  // full -> dark
 #define LED_GAMMA           2.2f    // eye response: level 0.5 looks half as bright at duty 0.5^2.2 = 22%
 #define LED_FRAME_MS        20U     // redraw every 20 ms (50 Hz)
 #define LED_INIT_TRIES      3U
+#define LED_BOOT_SPIN_MS    1000U   // one turn of the hill at power-up: shows the firmware is running
 
 #define PI_F                3.14159265f
 #define LED_SPACING_DEG     (360.0f / (float)TLC59116_NUM_LEDS)   // 22.5
@@ -44,15 +47,17 @@ extern I2C_HandleTypeDef hi2c1;
 /* Debug values and test knobs */
 volatile float    g_led_test_az = -1.0f;
 volatile float    g_led_spin_dps;
-volatile float    g_led_shown_az;
+volatile float    g_led_target_az;
 volatile float    g_led_level;
 volatile uint32_t g_led_i2c_errors;
 
 static uint32_t ready;              // 1 once the LED chip answered
 static float    target_az;          // latest talker angle (deg, DOA frame)
+static float    lin[TLC59116_NUM_LEDS];     // each LED's brightness in the shape now, linear light 0..1
 static uint32_t last_talk_ms;       // HAL tick of the last update that passed the speech gate
 static uint32_t have_talked;
 static uint32_t last_draw_ms;
+static uint32_t boot_ms;            // HAL tick when led_ring_init ran
 static uint8_t  pwm_now[TLC59116_NUM_LEDS];
 static float    led_az[TLC59116_NUM_LEDS];  // where each LED sits, in the DOA frame (CCW from mic 0)
 
@@ -114,7 +119,8 @@ void led_ring_init(void)
             HAL_Delay(10);
         }
     }
-    last_draw_ms = HAL_GetTick();
+    boot_ms = HAL_GetTick();
+    last_draw_ms = boot_ms;
 }
 
 void led_ring_update(float az_deg, uint32_t talking)
@@ -125,9 +131,6 @@ void led_ring_update(float az_deg, uint32_t talking)
     target_az = az_deg;
     last_talk_ms = HAL_GetTick();
     have_talked = 1U;
-    if (g_led_level < 0.02f) {
-        g_led_shown_az = az_deg;    // dark: appear in place instead of sliding in
-    }
 }
 
 void led_ring_task(void)
@@ -144,22 +147,28 @@ void led_ring_task(void)
     float test = g_led_test_az;
     float spin = g_led_spin_dps;
     uint32_t on;
-    if (spin != 0.0f) {
+    uint32_t snap = (g_led_level < 0.02f);      // dark: a new talker appears in place
+    if (now - boot_ms < LED_BOOT_SPIN_MS) {
+        target_az = 360.0f * (float)(now - boot_ms) / (float)LED_BOOT_SPIN_MS;
+        snap = 1U;
+        on = 1U;
+    } else if (spin != 0.0f) {
         target_az = wrap_360(target_az + spin * dt * 0.001f);
-        g_led_shown_az = target_az;             // follow exactly, so the sweep shows the shape at every offset
+        snap = 1U;                              // follow exactly, so the sweep shows the shape at every offset
         on = 1U;
     } else if (test >= 0.0f) {
-        target_az = wrap_360(test);
+        target_az = wrap_360(test);             // changing it by hand shows the fades
         on = 1U;
     } else {
         on = have_talked && (now - last_talk_ms < LED_HOLD_MS);
     }
+    g_led_target_az = target_az;
 
-    // 2. Glide toward the target along the shorter way round
-    float shown = g_led_shown_az;
-    shown += wrap_180(target_az - shown) * (1.0f - expf(-dt / LED_GLIDE_MS));
-    shown = wrap_360(shown);
-    g_led_shown_az = shown;
+    // 2. Each LED fades toward its brightness in the hill at the target
+    float a = snap ? 1.0f : 1.0f - expf(-dt / LED_MOVE_MS);
+    for (uint32_t k = 0; k < TLC59116_NUM_LEDS; k++) {
+        lin[k] += (hill(wrap_180(led_az[k] - target_az)) - lin[k]) * a;
+    }
 
     // 3. Fade level (perceptual 0..1, straight-line ramps)
     float level = g_led_level;
@@ -168,11 +177,11 @@ void led_ring_task(void)
     g_led_level = level;
     float peak = LED_MAX_DUTY * powf(level, LED_GAMMA);
 
-    // 4. Draw the hill in linear light, write only if something changed
+    // 4. Draw in linear light, write only if something changed
     uint8_t pwm[TLC59116_NUM_LEDS];
     uint32_t changed = 0U;
     for (uint32_t k = 0; k < TLC59116_NUM_LEDS; k++) {
-        float b = peak * hill(wrap_180(led_az[k] - shown));
+        float b = peak * lin[k];
         pwm[k] = (uint8_t)(b + 0.5f);
         changed |= (pwm[k] != pwm_now[k]);
     }

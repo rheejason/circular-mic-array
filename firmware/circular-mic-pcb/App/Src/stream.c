@@ -1,23 +1,42 @@
 /*
- * stream.c: 1 ms packets of all 8 mics over USB CDC (read on the PC by python/tools/stream_rx.py)
+ * stream.c: 1 ms packets of the mics and the processed audio over USB CDC
+ * (read on the PC by recorder/index.html and python/tools/stream_rx.py)
  *
- * Packet: "MIC8", seq, then 48 samples x 8 mics int16 (m0 m1 ... m7 m0 ...) = 776 bytes, 776 kB/s.
- * When the MVDR output is added as a 9th channel the packet becomes 872 bytes: check with `stream_rx.py rate`.
+ * Packet, little-endian, 972 bytes per ms with STREAM_MICS = 8:
+ *   "BEAM"     magic, marks the start of each packet
+ *   seq        uint32, +1 per packet; a jump means packets were lost
+ *   az_x10     uint16, beam look direction in 0.1 deg, counter-clockwise from mic 0
+ *   flags      uint8, bit 0 = speech (VAD), bit 1 = DOA valid, bit 2 = this packet's beam and out are stale
+ *              (the main loop fell behind: g_beam_late went up)
+ *   n_ch       uint8, channels per sample = STREAM_MICS + 2
+ *   pcm        int16 x 48 samples x n_ch: mic 0 .. mic STREAM_MICS-1, beam, out, mic 0, ...
+ * The beam and out channels lag the mics by OUT_DELAY samples (array_config.h); the PC shifts them back.
+ *
+ * The board streams whenever USB is configured; the PC decides when to record. Until a PC program opens the
+ * port the ring fills and blocks are dropped (g_stream_drops climbs), which is harmless.
  */
 #include <string.h>
 #include "stream.h"
 #include "array_config.h"
 #include "usbd_cdc_if.h"
+#include "beamformer.h"
+#include "vad.h"
+#include "doa.h"
 
 #define RING_LEN    32U             // packets in the ring = 32 ms of audio
-#define MAX_BATCH   4U              // packets per USB transfer when behind (keep < 8, see stream_task)
-#define MAGIC       0x3843494DU     // bytes "MIC8", marks the start of each packet
+#define MAX_BATCH   4U              // packets per USB transfer when behind
+#define MAGIC       0x4D414542U     // bytes "BEAM"
 
 typedef struct {
     uint32_t magic;
     uint32_t seq;
-    int16_t pcm[BLOCK_SAMPLES * NUM_MICS];  // m0 m1 ... m7 m0 ...
-} packet_t;                                 // 776 bytes
+    uint16_t az_x10;
+    uint8_t  flags;
+    uint8_t  n_ch;
+    int16_t  pcm[BLOCK_SAMPLES * STREAM_CH];    // mics, beam, out, mics, beam, out, ...
+} packet_t;
+
+_Static_assert(sizeof(packet_t) == 12U + 2U * BLOCK_SAMPLES * STREAM_CH, "packet must have no padding");
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
@@ -30,6 +49,7 @@ static volatile uint32_t head;      // next slot to fill (interrupt changes this
 static volatile uint32_t tail;      // oldest unsent slot (main loop changes this)
 static uint32_t seq;
 static uint32_t sending;            // packets in the USB transfer going out now (0 = idle)
+static uint32_t late_seen;          // g_beam_late when the last packet was filled
 
 
 /* Private functions */
@@ -43,7 +63,7 @@ static int usb_busy(void)
 
 /* Public functions */
 
-void stream_push(const int16_t *block)
+void stream_push(const int16_t *mics, const int16_t *proc)
 {
     uint32_t next = (head + 1U) % RING_LEN;
 
@@ -53,9 +73,20 @@ void stream_push(const int16_t *block)
         return;
     }
 
-    ring[head].magic = MAGIC;
-    ring[head].seq = seq++;
-    memcpy(ring[head].pcm, block, sizeof ring[head].pcm);
+    packet_t *p = &ring[head];
+    p->magic = MAGIC;
+    p->seq = seq++;
+    p->az_x10 = (uint16_t)(g_beam_az * 10.0f + 0.5f);     // g_beam_az is 0..360 (doa.c wraps it)
+    uint32_t late = g_beam_late;                            // beam_pop just ran for this block
+    p->flags = (uint8_t)((g_vad_speech ? 1U : 0U) | (g_doa_valid ? 2U : 0U) | (late != late_seen ? 4U : 0U));
+    late_seen = late;
+    p->n_ch = STREAM_CH;
+    for (uint32_t n = 0; n < BLOCK_SAMPLES; n++) {
+        int16_t *dst = &p->pcm[n * STREAM_CH];
+        memcpy(dst, &mics[n * NUM_MICS], STREAM_MICS * sizeof(int16_t));
+        dst[STREAM_MICS]      = proc[2U * n];         // beam
+        dst[STREAM_MICS + 1U] = proc[2U * n + 1U];    // out
+    }
     head = next;
 }
 
@@ -76,7 +107,6 @@ void stream_task(void)
     // Send every waiting packet in one transfer (up to MAX_BATCH), so a slow main loop pass
     // is caught up instead of dropping blocks. Only packets next to each other in the ring:
     // at the end of the ring, the rest goes in the next transfer.
-    // 8 packets (6208 bytes) would be a multiple of 64 (the USB packet size) and need an extra empty packet.
     uint32_t h = head;
     if (tail != h) {
         uint32_t n = (h > tail) ? (h - tail) : (RING_LEN - tail);
