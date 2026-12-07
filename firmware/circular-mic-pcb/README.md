@@ -9,6 +9,7 @@ The CubeMX config was verified with the bring-up test (now in `../archive/board-
 |---|---|
 | `array_config.h` | 8 mics, 55 mm, `BOARD_FLIPPED`, capture gain, DOA constants, speech-chain constants (each names its `sim_config.m` field) |
 | `app_main.c` | Called from `main.c`: caches on, starts LEDs, DOA, beamformer and capture; main loop; points the beam at the DOA (`g_beam_follow_doa`) |
+| `talker.c` | Which DOA estimates the beam and LEDs follow: only while someone talks (DOA gate and VAD), and a new direction only once it has been heard twice in a row, so one stray estimate moves nothing |
 | `mic_capture.c` | SAI DMA halves (1 ms) → slot-to-mic remap → DC blocker → gain → int16 block → beamformer, stream, DOA |
 | `doa.c` | GCC-PHAT + SRP-PHAT, copied unchanged from `nucleo-proto` (only `array_config.h` differs) |
 | `beamformer.c` | Speech chain one hop at a time (the sim chain in `study/sim/lib`: `stft_mc` → `vad_energy` → `beamform` → `wiener_gain` → `istft_mc`), 512 / hop 256 |
@@ -45,7 +46,8 @@ Speech chain: `g_beam_cycles` (CPU cycles for the last frame; the budget is one 
 400 MHz), `g_beam_overruns` and `g_beam_late` (0: the main loop kept up), `g_beam_az` (look direction),
 `g_vad_speech`, `g_vad_level_db` / `g_vad_floor_db`, `g_wiener_gain_db` (mean gain over 300–4000 Hz, last frame),
 `g_mvdr_noise_frames` (superdirective until 16, then the blend), `g_mvdr_solve_fails` (0). Set
-`g_beam_follow_doa = 0` and write `g_beam_az` to hold the beam on a fixed direction.
+`g_beam_follow_doa = 0` and write `g_beam_az` to hold the beam on a fixed direction. `g_talker_strays` counts DOA estimates
+ignored as strays; `g_talker_need_speech = 0` drops the VAD check, `g_talker_need_two = 0` follows every estimate.
 
 The Debug build now compiles with `-O2` (it was `-O0`, unoptimized); debugging still works, some variables show as
 optimized out.

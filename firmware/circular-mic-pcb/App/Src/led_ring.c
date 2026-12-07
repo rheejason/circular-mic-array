@@ -15,8 +15,8 @@
  * Perceptual brightness: gamma is applied only to the overall fade level, never per LED. Applying it per
  *   LED would bend the shape and the hill would pulse brighter/dimmer as it moves between LEDs.
  *
- * Motion: each LED fades toward its brightness in the hill at the newest estimate (~10 per second from the
- *   DOA). A small move (a talker shifting, DOA jitter) slides the hill; a big jump (the other side of the
+ * Motion: each LED fades toward its brightness in the hill at the newest followed estimate (talker.c, up to
+ *   ~10 per second). A small move (a talker shifting, DOA jitter) slides the hill; a big jump (the other side of the
  *   table talks) fades the old spot out while the new one fades in, instead of sweeping round the ring.
  *   Every LED fades the same way, so the total light stays at 2 LEDs' worth through any change. The whole
  *   ring fades out once nobody has talked for LED_HOLD_MS; when it is dark, a new talker appears in place.

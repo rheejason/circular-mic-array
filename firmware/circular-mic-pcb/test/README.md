@@ -23,13 +23,15 @@ The look direction is fixed here; on the board it follows the DOA.
 
 ## LED ring
 
-`run_leds.c` runs `App/Src/led_ring.c` (unchanged) through a scripted conversation (talkers taking turns
-across the table, a pause, a talker walking round) with a fake DOA, and prints every LED's brightness every 20 ms.
+`run_leds.c` runs `App/Src/talker.c` and `led_ring.c` (unchanged) through a scripted conversation (talkers taking
+turns across the table, a pause, a talker walking round, two at once, clicks) with a fake DOA that sends 15 % of
+its estimates somewhere random, and prints every LED's brightness every 20 ms.
 `led_preview.html` plays it back on a drawn ring; load two CSVs to compare two versions side by side.
 
 ```bash
-cc -std=c11 -O2 -Istubs -I../App/Inc run_leds.c ../App/Src/led_ring.c -lm -o run_leds
-./run_leds > leds.csv        # then open led_preview.html and load leds.csv
+cc -std=c11 -O2 -Istubs -I../App/Inc run_leds.c ../App/Src/led_ring.c ../App/Src/talker.c -lm -o run_leds
+./run_leds > leds.csv        # as the board runs; then open led_preview.html and load leds.csv
+./run_leds every > every.csv # follows every estimate (talker.c's stray rule off), to compare
 ```
 
-Change the tunables at the top of `led_ring.c`, or the script in `run_leds.c`, rebuild and compare.
+Change the tunables at the top of `led_ring.c` or `talker.c`, or the script in `run_leds.c`, rebuild and compare.
