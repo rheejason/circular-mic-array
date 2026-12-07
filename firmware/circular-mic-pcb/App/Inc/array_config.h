@@ -8,12 +8,13 @@
 #define NUM_MICS            8U
 #define MIC_RADIUS_M        0.055f
 
-/* Which way up the board sits in the enclosure.
- * 0 = component side up (as the bring-up test assumed): mic 0 = MK3, MK1 at 90 deg.
- * 1 = mounted upside down (sound holes face up), mirrored left-to-right so MK1 stays at 90 deg: mic 0 = MK7.
- * Confirm with a tap test (stream_rx.py tap): tapping mic m must spike channel m.
+/* Which way up the board sits. The mics are bottom-port: sound enters through the side without components.
+ * 1 = sound holes up, components down (how it sits in use): mic 0 = MK7, MK1 at 90 deg.
+ * 0 = component side up (the first bench bring-up): mic 0 = MK3, MK1 at 90 deg.
+ * Either way the beam and the LEDs point at the talker (mics and LEDs are on the same board, so both mirror);
+ * the setting makes angles and mic numbers read counter-clockwise as seen from above.
  */
-#define BOARD_FLIPPED       0
+#define BOARD_FLIPPED       1
 
 /* Audio: ADAU7118 TDM-8, 32-bit slots, 24-bit samples in the top bits, 48 kHz */
 #define FS_HZ               48000U

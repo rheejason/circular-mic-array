@@ -58,8 +58,8 @@ python3 python/tools/stream_rx.py tap               # tap mic m: must print chan
 python3 python/tools/stream_rx.py record -s 10 -o board_first   # take folder in python/captures/
 ```
 
-or open the recorder page (`recorder/README.md`). If the tap test shows the channels mirrored around the ring, set
-`BOARD_FLIPPED 1`. LED test knobs (no talking needed): `g_led_test_az` = an angle shows a fixed hill (write 30,
+or open the recorder page (`recorder/README.md`). `BOARD_FLIPPED 1` (the default) is for the board sound
+holes up; set it to 0 when testing with the component side up, so angles read counter-clockwise from above. LED test knobs (no talking needed): `g_led_test_az` = an angle shows a fixed hill (write 30,
 then 210, to see a talker switch), `g_led_spin_dps` = 20 sweeps it round. If the PC reports USB gaps, set `STREAM_MICS 1` (mic 0 only on the wire).
 
 ## Running from USB alone (no ST-LINK)
