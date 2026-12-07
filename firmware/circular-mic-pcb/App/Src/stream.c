@@ -14,6 +14,10 @@
  *
  * The board streams whenever USB is configured; the PC decides when to record. Until a PC program opens the
  * port the ring fills and blocks are dropped (g_stream_drops climbs), which is harmless.
+ *
+ * Sending: the stream needs ~80 % of what USB full speed can carry, so USB must never sit idle. Each transfer
+ * is started from the USB interrupt the moment the last one finishes (stream_tx_done), not from the main loop,
+ * which is busy for milliseconds at a time with a beam hop or a DOA update.
  */
 #include <string.h>
 #include "stream.h"
@@ -24,7 +28,7 @@
 #include "doa.h"
 
 #define RING_LEN    32U             // packets in the ring = 32 ms of audio
-#define MAX_BATCH   4U              // packets per USB transfer when behind
+#define MAX_BATCH   8U              // packets per USB transfer at most
 #define MAGIC       0x4D414542U     // bytes "BEAM"
 
 typedef struct {
@@ -48,7 +52,7 @@ static packet_t ring[RING_LEN];
 static volatile uint32_t head;      // next slot to fill (interrupt changes this)
 static volatile uint32_t tail;      // oldest unsent slot (main loop changes this)
 static uint32_t seq;
-static uint32_t sending;            // packets in the USB transfer going out now (0 = idle)
+static volatile uint32_t sending;   // packets in the USB transfer going out now (0 = idle)
 static uint32_t late_seen;          // g_beam_late when the last packet was filled
 
 
@@ -58,6 +62,25 @@ static int usb_busy(void)
 {
     USBD_CDC_HandleTypeDef *cdc = hUsbDeviceFS.pClassData;
     return cdc == NULL || cdc->TxState != 0;
+}
+
+// Send the waiting packets in one transfer: up to MAX_BATCH that sit next to each other in the ring (at the
+// end of the ring, the rest goes in the next transfer). Runs only where the USB interrupt cannot cut in:
+// inside it, or in stream_task with it masked.
+static void send_waiting(void)
+{
+    uint32_t h = head;
+    sending = 0U;
+    if (tail == h) {
+        return;
+    }
+    uint32_t n = (h > tail) ? (h - tail) : (RING_LEN - tail);
+    if (n > MAX_BATCH) {
+        n = MAX_BATCH;
+    }
+    if (CDC_Transmit_FS((uint8_t *)&ring[tail], (uint16_t)(n * sizeof(packet_t))) == USBD_OK) {
+        sending = n;
+    }
 }
 
 
@@ -87,7 +110,14 @@ void stream_push(const int16_t *mics, const int16_t *proc)
         dst[STREAM_MICS]      = proc[2U * n];         // beam
         dst[STREAM_MICS + 1U] = proc[2U * n + 1U];    // out
     }
+    __DMB();                        // the packet is complete in memory before the USB interrupt can see it
     head = next;
+}
+
+void stream_tx_done(void)
+{
+    tail = (tail + sending) % RING_LEN;
+    send_waiting();
 }
 
 void stream_task(void)
@@ -96,25 +126,15 @@ void stream_task(void)
         return;
     }
 
-    if (sending) {
-        if (usb_busy()) {           // last transfer still going out
-            return;
-        }
+    // Normally the USB interrupt keeps the transfers going and this only starts them when the ring was
+    // empty. A transfer that ended without its callback (USB was reset or replugged) is dropped here.
+    HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
+    if (sending != 0U && !usb_busy()) {
         tail = (tail + sending) % RING_LEN;
-        sending = 0;
+        sending = 0U;
     }
-
-    // Send every waiting packet in one transfer (up to MAX_BATCH), so a slow main loop pass
-    // is caught up instead of dropping blocks. Only packets next to each other in the ring:
-    // at the end of the ring, the rest goes in the next transfer.
-    uint32_t h = head;
-    if (tail != h) {
-        uint32_t n = (h > tail) ? (h - tail) : (RING_LEN - tail);
-        if (n > MAX_BATCH) {
-            n = MAX_BATCH;
-        }
-        if (CDC_Transmit_FS((uint8_t *)&ring[tail], (uint16_t)(n * sizeof(packet_t))) == USBD_OK) {
-            sending = n;
-        }
+    if (sending == 0U) {
+        send_waiting();
     }
+    HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
 }
