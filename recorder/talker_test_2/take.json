@@ -1,0 +1,26 @@
+{
+  "name": "talker_test",
+  "date": "2026-12-08T22:05:12.581Z",
+  "seconds": 30.414,
+  "mics": 8,
+  "gaps": 1,
+  "late_packets": 0,
+  "out_delay": 1024,
+  "levels": [
+    {
+      "version": "Mic 0 (raw)",
+      "noise_dbfs": -43,
+      "speech_dbfs": -36.9
+    },
+    {
+      "version": "Beam",
+      "noise_dbfs": -48.9,
+      "speech_dbfs": -41.8
+    },
+    {
+      "version": "Beam + Wiener",
+      "noise_dbfs": -59.9,
+      "speech_dbfs": -42.8
+    }
+  ]
+}

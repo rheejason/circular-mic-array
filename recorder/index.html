@@ -114,6 +114,7 @@ let lastSeq = null;
 let settle = 0;                      // packets to skip gap counting for after connecting
 const stats = { bytes: 0, gaps: 0, late: 0 };     // late = packets whose processed audio was stale
 const live = { az: null, speech: false, sumsq: [0, 0, 0], n: 0 };
+const LIVE_GAIN = 4;                 // live listening +12 dB (clipped at full scale)
 let listen = null;                   // channel being played: null, 0 (mic 0), 1 (beam), 2 (beam + Wiener)
 let player = null;                   // { ctx, node }
 let take = null;                     // the recording in progress
@@ -246,7 +247,7 @@ function onPacket(bytes, nCh, play) {
 
   if (listen !== null) {
     const f = new Float32Array(BLOCK);
-    for (let s = 0; s < BLOCK; s++) f[s] = pcm[s * nCh + cols[listen]] / 32768;
+    for (let s = 0; s < BLOCK; s++) f[s] = Math.max(-1, Math.min(1, pcm[s * nCh + cols[listen]] * LIVE_GAIN / 32768));
     play.push(f);
   }
   if (take) addToTake(pcm, nCh, az, flags);
@@ -462,6 +463,16 @@ function wav(samples, channels) {
 }
 
 // ---- Takes list ----
+// Playback copies, louder: one gain for all three versions of a take (so they still compare fairly) that puts
+// the loudest of them at 90% of full scale, at most x32 (+30 dB). The saved files are not changed.
+async function louder(blobs) {
+  const pcm = await Promise.all(blobs.map(async b => new Int16Array((await b.arrayBuffer()).slice(44))));
+  let peak = 1;
+  pcm.forEach(x => { for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i])); });
+  const g = Math.min(32, 0.9 * 32767 / peak);
+  return pcm.map(x => wav(x.map(v => Math.max(-32768, Math.min(32767, Math.round(v * g)))), 1));
+}
+
 function showTake(info, blobs, atTop) {
   const box = $('takes');
   if (!box.querySelector('.take')) box.innerHTML = '';
@@ -473,8 +484,9 @@ function showTake(info, blobs, atTop) {
       <div class="hint">${fmtTime(info.seconds)} · ${new Date(info.date).toLocaleString()}` +
       `${info.gaps ? ` · <span class="warn">${info.gaps} USB gaps</span>` : ''}</div>
     </div>
-    <div>${blobs.map((b, c) => `<div class="player"><span>${NAMES[c]}</span><audio controls preload="metadata" src="${URL.createObjectURL(b)}"></audio></div>`).join('')}</div>`;
+    <div>${blobs.map((b, c) => `<div class="player"><span>${NAMES[c]}</span><audio controls preload="metadata"></audio></div>`).join('')}</div>`;
   if (atTop) box.prepend(el); else box.append(el);
+  louder(blobs).then(loud => el.querySelectorAll('audio').forEach((a, c) => a.src = URL.createObjectURL(loud[c])));
 }
 
 async function loadTakes() {

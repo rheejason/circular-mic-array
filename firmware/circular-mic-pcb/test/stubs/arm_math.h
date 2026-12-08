@@ -1,6 +1,7 @@
 /*
- * arm_math.h stand-in for building the speech chain on a PC: only the real FFT that beamformer.c uses,
- * with CMSIS-DSP's packing and scaling (forward: [X(0), X(N/2), Re X(1), Im X(1), ...]; inverse includes 1/N).
+ * arm_math.h stand-in for building the speech chain and doa.c on a PC: the real FFT, with CMSIS-DSP's packing
+ * and scaling (forward: [X(0), X(N/2), Re X(1), Im X(1), ...]; inverse includes 1/N), and the few vector helpers
+ * doa.c uses.
  * A plain radix-2 FFT, written for clarity, not speed.
  */
 #ifndef ARM_MATH_STUB_H
@@ -77,6 +78,43 @@ static inline void arm_rfft_fast_f32(const arm_rfft_fast_instance_f32 *s, float 
             out[i] = (float)(re[i] / n);
         }
     }
+}
+
+// Vector helpers doa.c uses, same arguments as CMSIS-DSP (complex arrays are [re, im, re, im, ...])
+static inline void arm_cmplx_mag_f32(const float *src, float *dst, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k++) {
+        dst[k] = sqrtf(src[2 * k] * src[2 * k] + src[2 * k + 1] * src[2 * k + 1]);
+    }
+}
+
+static inline void arm_power_f32(const float *src, uint32_t n, float *result)
+{
+    float s = 0.0f;
+    for (uint32_t k = 0; k < n; k++) {
+        s += src[k] * src[k];
+    }
+    *result = s;
+}
+
+static inline void arm_cmplx_mult_real_f32(const float *cmplx, const float *real, float *dst, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k++) {
+        dst[2 * k] = cmplx[2 * k] * real[k];
+        dst[2 * k + 1] = cmplx[2 * k + 1] * real[k];
+    }
+}
+
+static inline void arm_max_f32(const float *src, uint32_t n, float *max, uint32_t *idx)
+{
+    uint32_t best = 0;
+    for (uint32_t k = 1; k < n; k++) {
+        if (src[k] > src[best]) {
+            best = k;
+        }
+    }
+    *max = src[best];
+    *idx = best;
 }
 
 #endif /* ARM_MATH_STUB_H */

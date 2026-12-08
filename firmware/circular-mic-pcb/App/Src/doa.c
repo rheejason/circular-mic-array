@@ -12,6 +12,7 @@
 #include "doa.h"
 #include "main.h"
 #include "arm_math.h"
+#include "beamformer.h"							// beam_task(), run between pairs (see estimate)
 
 #define DOA_EPS			1e-12f		// prevents dividing by 0 in silent bins
 #define TEST_BIN		32U
@@ -240,9 +241,14 @@ static void estimate(void)
 	uint32_t valid = (level_db > floor_db + DOA_GATE_DB);
 
 	if (valid) {
-		// 2. One correlation curve per pair
+		// 2. One correlation curve per pair. 28 inverse FFTs take longer than one 256-sample hop of the speech
+		//    chain, and a hop it doesn't take in time is lost (g_beam_overruns): 5 ms of stale output, a click
+		//    every update while someone talks. So let it take a waiting hop every 7 pairs (returns at once if none)
 		for (uint32_t p=0; p<NUM_PAIRS; p++) {
 			pair_corr(acc[p], corr[p]);
+			if (p % 7U == 6U) {
+				beam_task();
+			}
 		}
 
 		// 3. SRP-PHAT: all pairs vote on every angle together
