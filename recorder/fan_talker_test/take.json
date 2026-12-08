@@ -1,0 +1,26 @@
+{
+  "name": "fan_talker_test",
+  "date": "2026-12-08T21:51:25.648Z",
+  "seconds": 19.439,
+  "mics": 8,
+  "gaps": 0,
+  "late_packets": 0,
+  "out_delay": 1024,
+  "levels": [
+    {
+      "version": "Mic 0 (raw)",
+      "noise_dbfs": -43.3,
+      "speech_dbfs": -36
+    },
+    {
+      "version": "Beam",
+      "noise_dbfs": -50.1,
+      "speech_dbfs": -43.6
+    },
+    {
+      "version": "Beam + Wiener",
+      "noise_dbfs": -58.6,
+      "speech_dbfs": -45.4
+    }
+  ]
+}

@@ -25,13 +25,11 @@ Each take is a folder named after the take (a second take with the same name get
 | `beam_wiener.wav` | beam + Wiener post-filter: the board's output |
 | `mics_8ch.wav` | all 8 raw mics, to re-run offline (`firmware/circular-mic-pcb/test/run_chain`) |
 | `track.csv` | per ms: look direction, VAD speech flag, DOA valid flag |
-| `take.json` | name, date, length, USB gaps, and the levels table |
+| `take.json` | name, date, length, USB gaps, and levels (dBFS) of each version where the VAD said noise only and where it said speech |
 
 The three versions are lined up sample for sample (the board's processing delay, 1024 samples, is taken out), so
 they can be dropped into Audacity or MATLAB side by side. The page also lists the takes in the folder with players
-for the three versions and a levels table: level where the board's VAD said noise only and where it said speech.
-The drop in the noise-only column is the noise removed. The speech column drops too, by the noise and room echo
-under the speech (the beam passes only the talker's direct sound unchanged).
+for the three versions.
 
 **Listen live** plays one version through the computer. Use headphones: speakers near the board feed back into it.
 

@@ -39,13 +39,9 @@
   .hint { color: var(--mute); font-size: 12px; }
   .warn { color: var(--warn); }
   #timer { font-variant-numeric: tabular-nums; min-width: 48px; }
-  .take { border-top: 1px solid var(--line); padding: 12px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .take { border-top: 1px solid var(--line); padding: 12px 0; display: grid; grid-template-columns: 220px 1fr; gap: 16px; }
   .take:first-child { border-top: 0; padding-top: 0; }
   .take h3 { margin: 0 0 4px; font-size: 15px; }
-  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  td, th { padding: 2px 10px 2px 0; text-align: right; font-weight: normal; }
-  th { color: var(--mute); font-size: 12px; }
-  td:first-child, th:first-child { text-align: left; }
   .player { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 6px; margin: 4px 0; }
   audio { width: 100%; height: 32px; }
   @media (max-width: 720px) { .live, .take { grid-template-columns: 1fr; } }
@@ -69,7 +65,6 @@
         <circle r="6" fill="#1c2230"/>
       </svg>
       <p class="azline"><b id="az">–</b> <span id="vad">no data</span></p>
-      <p class="hint">Seen from above, mic 0 on the right, angles counter-clockwise. Green while the board's VAD hears speech.</p>
     </div>
     <div class="card">
       <h2>Levels</h2>
@@ -472,18 +467,11 @@ function showTake(info, blobs, atTop) {
   if (!box.querySelector('.take')) box.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'take';
-  const ref = info.levels[0].noise_dbfs;
-  const rows = info.levels.map(r => `<tr><td>${r.version}</td><td>${r.noise_dbfs ?? '–'}</td>` +
-    `<td>${r.speech_dbfs ?? '–'}</td><td>${r.noise_dbfs != null && ref != null ? (r.noise_dbfs - ref).toFixed(1) : '–'}</td></tr>`).join('');
   el.innerHTML = `
     <div>
       <h3>${info.name}</h3>
       <div class="hint">${fmtTime(info.seconds)} · ${new Date(info.date).toLocaleString()}` +
       `${info.gaps ? ` · <span class="warn">${info.gaps} USB gaps</span>` : ''}</div>
-      <table style="margin-top:8px">
-        <tr><th></th><th>noise only</th><th>speech</th><th>noise vs mic 0</th></tr>${rows}
-      </table>
-      <p class="hint">dBFS, split by the board's VAD. The drop in the noise-only column is noise removed; the speech column drops by the noise and room echo under the speech.</p>
     </div>
     <div>${blobs.map((b, c) => `<div class="player"><span>${NAMES[c]}</span><audio controls preload="metadata" src="${URL.createObjectURL(b)}"></audio></div>`).join('')}</div>`;
   if (atTop) box.prepend(el); else box.append(el);
