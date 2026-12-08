@@ -20,7 +20,10 @@
 #define FS_HZ               48000U
 #define BLOCK_SAMPLES       48U     // samples per mic per block (1 ms)
 #define TDM_SLOTS           8U
-#define CAPTURE_GAIN_BITS   2U      // +12 dB before cutting 24-bit samples to 16 bits (each +1 = +6 dB)
+#define CAPTURE_GAIN_BITS   4U      // +24 dB before cutting 24-bit samples to 16 bits (each +1 = +6 dB).
+                                    // At 2 (+12 dB) speech peaked near -33 dBFS and the processed output in
+                                    // pauses sat below one 16-bit step. At 4 a hard tap or clang right at a
+                                    // mic can clip (g_clip_count); speech should not.
 
 /* DOA (GCC-PHAT / SRP-PHAT) */
 #define FRAME_LEN           512U                                // samples per mic per DOA frame (10.7 ms)

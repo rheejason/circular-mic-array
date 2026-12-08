@@ -128,7 +128,10 @@ let dir = null;                      // folder the takes are saved in
 async function connect(p) {
   if (port) return;
   try {
-    await p.open({ baudRate: 115200, bufferSize: 1 << 20 });   // baud rate is ignored by USB CDC
+    // Baud rate is ignored by USB CDC. 8 MB holds 8 s of stream, so the page can be paused that long (Chrome
+    // runs background tabs less often) without losing packets; 1 MB if this Chrome refuses 8 MB.
+    await p.open({ baudRate: 115200, bufferSize: 1 << 23 })
+      .catch(() => p.open({ baudRate: 115200, bufferSize: 1 << 20 }));
   } catch (e) {
     setStatus(`Could not open the board: ${e.message}`);
     return;

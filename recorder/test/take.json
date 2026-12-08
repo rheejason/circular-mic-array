@@ -1,0 +1,26 @@
+{
+  "name": "test",
+  "date": "2026-12-08T20:01:07.920Z",
+  "seconds": 5.48,
+  "mics": 8,
+  "gaps": 0,
+  "late_packets": 0,
+  "out_delay": 1024,
+  "levels": [
+    {
+      "version": "Mic 0 (raw)",
+      "noise_dbfs": -70.4,
+      "speech_dbfs": -63.2
+    },
+    {
+      "version": "Beam",
+      "noise_dbfs": -74,
+      "speech_dbfs": -61.4
+    },
+    {
+      "version": "Beam + Wiener",
+      "noise_dbfs": -85.1,
+      "speech_dbfs": -61.6
+    }
+  ]
+}

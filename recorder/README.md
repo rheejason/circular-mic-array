@@ -36,7 +36,12 @@ under the speech (the beam passes only the talker's direct sound unchanged).
 **Listen live** plays one version through the computer. Use headphones: speakers near the board feed back into it.
 
 If the page reports late packets, the board's main loop missed a deadline and those milliseconds of beam and
-beam + Wiener are stale (`g_beam_late`; `take.json` counts them per take). If it reports USB gaps, set
-`STREAM_MICS 1` in `array_config.h` to send only mic 0 (the beam is still computed from all 8).
+beam + Wiener are stale (`g_beam_late`; `take.json` counts them per take).
 
-`python/tools/stream_rx.py` does the same from the terminal (`record -s 30 -o name`), for scripted captures.
+USB gaps are milliseconds that never arrived; a take fills them with silence and `take.json` counts them. Chrome
+runs a page less often while it is in the background, so keep the recorder in front while recording (its own
+window is fine). If gaps come even then, set `STREAM_MICS 1` in `array_config.h` to send only mic 0 (the beam is
+still computed from all 8).
+
+`python/tools/stream_rx.py` does the same from the terminal (`record -s 30 -o name`), for scripted captures, and
+doesn't care what is in front. Run it with the repo's Python: `.venv/bin/python python/tools/stream_rx.py ...`

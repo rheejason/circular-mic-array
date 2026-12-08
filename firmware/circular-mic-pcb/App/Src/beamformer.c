@@ -131,7 +131,8 @@ static void synthesize(const float complex *X, float *tail, uint32_t fifo_pos, u
         float y = (tail[n] + fft_in[n] * win[n]) * 32768.0f;
         tail[n] = fft_in[BF_HOP + n] * win[BF_HOP + n];
         y = (y > 32767.0f) ? 32767.0f : (y < -32768.0f) ? -32768.0f : y;
-        fifo[(fifo_pos + n) % OUT_LEN][col] = (int16_t)y;
+        fifo[(fifo_pos + n) % OUT_LEN][col] = (int16_t)(y + (y >= 0.0f ? 0.5f : -0.5f));   // round: a plain
+                                                    // cast chops toward 0 and turns quiet noise into dead silence
     }
 }
 

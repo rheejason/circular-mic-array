@@ -79,7 +79,7 @@ static void process_block(const int32_t *tdm)   // runs in the DMA interrupt, on
                 s = -32768.0f;
                 g_clip_count++;
             }
-            pcm_block[n * NUM_MICS + m] = (int16_t)s;
+            pcm_block[n * NUM_MICS + m] = (int16_t)(s + (s >= 0.0f ? 0.5f : -0.5f));   // round, not chop
         }
     }
 
